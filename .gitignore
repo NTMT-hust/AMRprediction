@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+
+# Virtual environments and local configuration
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+.agent/
+.agents/
+Thumbs.db
+desktop.ini
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Local data and tabular outputs
+*.csv
+*.tsv
+*.parquet
+*.xlsx
+*.xls
+*.npz
+*.npy
+
+# Training outputs and caches
+runs/**
+!runs/.gitkeep
+**/drug_embeddings_*/
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# Generated plots (keep source figures only if explicitly added)
+training_result.png
+result_visualization.png
+
