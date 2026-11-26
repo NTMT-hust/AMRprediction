@@ -6,12 +6,47 @@ TRAIN_SITES = ("DRIAMS-A",)
 VALIDATION_SITES = ("DRIAMS-D", "DRIAMS-C")
 TEST_SITES = ("DRIAMS-B",)
 
+TRAIN_YEARS = (2015, 2016)
+VALIDATION_YEARS = (2017,)
+TEST_YEARS = (2018,)
+
 
 def split_sites(sites):
     """Return sample/edge indices by source site."""
     train = [i for i, site in enumerate(sites) if site in TRAIN_SITES]
     validation = [i for i, site in enumerate(sites) if site in VALIDATION_SITES]
     test = [i for i, site in enumerate(sites) if site in TEST_SITES]
+    return train, validation, test
+
+
+def split_years(
+    years,
+    sites=None,
+    train_years=TRAIN_YEARS,
+    val_years=VALIDATION_YEARS,
+    test_years=TEST_YEARS,
+    site_filter=None,
+):
+    """Return sample/edge indices partitioned temporally by collection year."""
+    train_set = {str(y).strip() for y in train_years}
+    val_set = {str(y).strip() for y in val_years}
+    test_set = {str(y).strip() for y in test_years}
+    allowed_sites = (
+        {str(s).strip() for s in site_filter} if site_filter is not None else None
+    )
+
+    train, validation, test = [], [], []
+    for i, year in enumerate(years):
+        if allowed_sites is not None and sites is not None:
+            if str(sites[i]).strip() not in allowed_sites:
+                continue
+        y_str = str(year).strip()
+        if y_str in train_set:
+            train.append(i)
+        elif y_str in val_set:
+            validation.append(i)
+        elif y_str in test_set:
+            test.append(i)
     return train, validation, test
 
 

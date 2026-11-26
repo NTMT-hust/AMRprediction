@@ -69,9 +69,17 @@ def _random_split(rows, seed, fractions=(0.8, 0.1, 0.1)):
     }
 
 
-def make_splits(meta, mode, seed):
+def make_splits(
+    meta,
+    mode,
+    seed,
+    train_years=(2015, 2016),
+    val_years=(2017,),
+    test_years=(2018,),
+):
     """Return {train, val, test} -> row indices into the spectra array."""
-    sites = meta["site"].to_numpy()
+    sites = meta["site"].astype(str).str.strip().to_numpy()
+    years = meta["year"].astype(str).str.strip().to_numpy()
 
     def rows(*names):
         return np.flatnonzero(np.isin(sites, names))
@@ -97,6 +105,29 @@ def make_splits(meta, mode, seed):
             "val": rows("DRIAMS-C", "DRIAMS-D"),
             "test": rows("DRIAMS-B"),
         }
+
+    if mode in ("year-split", "a-year-split"):
+        site_mask = (
+            (sites == "DRIAMS-A")
+            if mode == "a-year-split"
+            else np.ones(len(meta), dtype=bool)
+        )
+        train_y = [str(y).strip() for y in train_years]
+        val_y = [str(y).strip() for y in val_years]
+        test_y = [str(y).strip() for y in test_years]
+        splits = {
+            "train": np.flatnonzero(site_mask & np.isin(years, train_y)),
+            "val": np.flatnonzero(site_mask & np.isin(years, val_y)),
+            "test": np.flatnonzero(site_mask & np.isin(years, test_y)),
+        }
+        empty = [part for part, idx in splits.items() if len(idx) == 0]
+        if empty:
+            avail = sorted(set(years[site_mask]).tolist())
+            raise ValueError(
+                f"{mode} produced empty split(s) {empty}. "
+                f"Available years: {avail}; requested train={train_y}, val={val_y}, test={test_y}."
+            )
+        return splits
 
     return _random_split(np.arange(len(meta)), seed)
 
@@ -281,7 +312,14 @@ def train(args):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     spectra, meta = load_site_spectra(args.spectra)
-    splits = make_splits(meta, args.split, args.seed)
+    splits = make_splits(
+        meta,
+        args.split,
+        args.seed,
+        train_years=args.train_years,
+        val_years=args.val_years,
+        test_years=args.test_years,
+    )
 
     split_summary = {
         name: {
@@ -534,9 +572,39 @@ def parse_args():
     )
     parser.add_argument(
         "--split",
-        choices=("a-only", "b-only", "holdout-sites", "random-all"),
+        choices=(
+            "a-only",
+            "b-only",
+            "holdout-sites",
+            "random-all",
+            "year-split",
+            "a-year-split",
+        ),
         required=True,
-        help="a-only/b-only: random split within one site; holdout-sites: train A, validate C+D, test B; random-all: random split across sites.",
+        help="a-only/b-only: random split within one site; holdout-sites: train A, validate C+D, test B; "
+        "random-all: random split across sites; year-split: temporal split by year across all sites; "
+        "a-year-split: temporal split by year within DRIAMS-A.",
+    )
+    parser.add_argument(
+        "--train-years",
+        type=int,
+        nargs="+",
+        default=[2015, 2016],
+        help="Years assigned to train for year-split / a-year-split (default: 2015 2016).",
+    )
+    parser.add_argument(
+        "--val-years",
+        type=int,
+        nargs="+",
+        default=[2017],
+        help="Years assigned to validation for year-split / a-year-split (default: 2017).",
+    )
+    parser.add_argument(
+        "--test-years",
+        type=int,
+        nargs="+",
+        default=[2018],
+        help="Years assigned to test for year-split / a-year-split (default: 2018).",
     )
     parser.add_argument("--output-dir", default="runs/driams_pretrain")
     parser.add_argument(

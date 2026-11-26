@@ -219,8 +219,53 @@ class CustomDataset(Dataset):
 
         return self.isolate_embeddings
 
-    def get_pair_split_indices(self):
-        """Maps pairs to train/val/test indices using a 'split' column or isolate membership."""
+    def get_pair_split_indices(
+        self,
+        split_mode=None,
+        train_years=(2015, 2016),
+        val_years=(2017,),
+        test_years=(2018,),
+    ):
+        """Maps pairs to train/val/test indices using year metadata, a 'split' column, or isolate membership."""
+        isolate_indices = self.pair_index[:, 0].numpy()
+
+        if split_mode in ("year-split", "a-year-split"):
+            if "year" not in self.metadata.columns:
+                raise ValueError(
+                    f"Metadata is missing 'year' column required for {split_mode}."
+                )
+            years = self.metadata["year"].astype(str).str.strip().to_numpy()
+            if split_mode == "a-year-split":
+                if "site" not in self.metadata.columns:
+                    raise ValueError(
+                        "Metadata is missing 'site' column required for a-year-split."
+                    )
+                sites = self.metadata["site"].astype(str).str.strip().to_numpy()
+                site_mask = sites == "DRIAMS-A"
+            else:
+                site_mask = np.ones(len(self.metadata), dtype=bool)
+
+            global_idx = self.metadata["global_embedding_idx"].astype(int).to_numpy()
+            year_groups = {
+                "train": [str(y).strip() for y in train_years],
+                "val": [str(y).strip() for y in val_years],
+                "test": [str(y).strip() for y in test_years],
+            }
+            result = {}
+            for part, y_list in year_groups.items():
+                allowed_isolates = global_idx[site_mask & np.isin(years, y_list)]
+                result[part] = np.flatnonzero(np.isin(isolate_indices, allowed_isolates))
+
+            empty = [part for part, idx in result.items() if len(idx) == 0]
+            if empty:
+                avail_years = sorted(set(years[site_mask]).tolist())
+                raise ValueError(
+                    f"{split_mode} produced no pairs in {empty}. "
+                    f"Available years: {avail_years}; requested train={year_groups['train']}, "
+                    f"val={year_groups['val']}, test={year_groups['test']}."
+                )
+            return result
+
         if "split" in self.pairs_df.columns:
             split_col = self.pairs_df["split"].str.lower()
             return {
@@ -228,7 +273,6 @@ class CustomDataset(Dataset):
                 for part in ("train", "val", "test")
             }
 
-        isolate_indices = self.pair_index[:, 0].numpy()
         return {
             part: np.flatnonzero(
                 np.isin(isolate_indices, self.isolate_split_ranges[part])

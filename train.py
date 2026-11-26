@@ -14,6 +14,7 @@ from torch_geometric.data import HeteroData
 from SHINE.code.models import IsolateDrugSHINE, EDGE_UNKNOWN
 from dataset import CustomDataset, graph_edge_states
 from sklearn.metrics import (
+    confusion_matrix,
     f1_score,
     precision_score,
     recall_score,
@@ -78,10 +79,44 @@ def apply_site_unique_drug_split(dataset, split_indices):
     return filtered, summary
 
 
+SPLIT_CHOICES = (
+    "a-only",
+    "b-only",
+    "holdout-sites",
+    "random-all",
+    "year-split",
+    "a-year-split",
+)
+
+
+def resolve_embedding_split_dir(embedding_root, split):
+    """Resolve the DRIAMS embedding directory for `split`, falling back to an
+    all-site pretraining directory when year-split / a-year-split has not been
+    separately pretrained."""
+    root = Path(embedding_root)
+    split_dir = root / split
+    if split_dir.exists():
+        return split_dir
+    if split in ("year-split", "a-year-split"):
+        fallbacks = (
+            ("a-only", "holdout-sites", "random-all")
+            if split == "a-year-split"
+            else ("holdout-sites", "random-all")
+        )
+        for fb in fallbacks:
+            candidate = root / fb
+            if candidate.exists():
+                print(
+                    f"[embeddings] {split_dir} not found; using isolate embeddings from "
+                    f"{candidate} and partitioning by year metadata.",
+                    flush=True,
+                )
+                return candidate
+    raise FileNotFoundError(f"Split directory not found: {split_dir}")
+
+
 def build_split_loaders(args, device):
-    split_dir = Path(args.driams_embedding_dir) / args.split
-    if not split_dir.exists():
-        raise FileNotFoundError(f"Split directory not found: {split_dir}")
+    split_dir = resolve_embedding_split_dir(args.driams_embedding_dir, args.split)
 
     dataset = CustomDataset(
         driams_path=split_dir,
@@ -90,7 +125,33 @@ def build_split_loaders(args, device):
         drug_table=args.drug_table,
     )
 
-    split_indices = dataset.get_pair_split_indices()
+    split_indices = dataset.get_pair_split_indices(
+        split_mode=args.split,
+        train_years=args.train_years,
+        val_years=args.val_years,
+        test_years=args.test_years,
+    )
+
+    if args.split in ("year-split", "a-year-split"):
+        year_map = {
+            "train": args.train_years,
+            "val": args.val_years,
+            "test": args.test_years,
+        }
+        for part in ("train", "val", "test"):
+            idx = split_indices[part]
+            iso_idx = np.unique(dataset.pair_index[idx, 0].numpy())
+            pos_frac = (
+                float(dataset.labels[idx].float().mean().item())
+                if len(idx)
+                else float("nan")
+            )
+            print(
+                f"[{args.split}:{part}] years={year_map[part]} "
+                f"isolates={len(iso_idx):,} pairs={len(idx):,} "
+                f"positive_fraction={pos_frac:.4f}",
+                flush=True,
+            )
 
     # Holdout-sites only: drug split on top of the site split.
     if args.split == "holdout-sites" and args.drug_split == "site-unique":
@@ -323,6 +384,14 @@ def validate_epoch(model, data, loader, device, alpha, gamma):
     y_pred = torch.cat(all_preds).numpy()
     y_prob = torch.cat(all_probs).numpy()
 
+    tn, fp, fn, tp = (
+        int(x) for x in confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    )
+    # VME: true Resistant (0) predicted as Susceptible (1) -> FP / (TN + FP)
+    # ME:  true Susceptible (1) predicted as Resistant (0) -> FN / (TP + FN)
+    vme = fp / (tn + fp) if (tn + fp) > 0 else 0.0
+    me = fn / (tp + fn) if (tp + fn) > 0 else 0.0
+
     # AUROC is undefined when only one class is present in y_true.
     auroc = (
         roc_auc_score(y_true, y_prob)
@@ -336,6 +405,8 @@ def validate_epoch(model, data, loader, device, alpha, gamma):
         "recall": recall_score(y_true, y_pred, zero_division=0),
         "f1": f1_score(y_true, y_pred, zero_division=0),
         "auroc": auroc,
+        "vme": float(vme),
+        "me": float(me),
     }
 
 
@@ -387,9 +458,32 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--split",
-        choices=("a-only", "b-only", "holdout-sites", "random-all"),
+        choices=SPLIT_CHOICES,
         required=True,
-        help="Must match the split strategy used for DRIAMS pretraining.",
+        help="Split strategy: a-only, b-only, holdout-sites, random-all, "
+        "year-split (temporal split across all sites), or a-year-split "
+        "(temporal split within DRIAMS-A).",
+    )
+    parser.add_argument(
+        "--train-years",
+        type=int,
+        nargs="+",
+        default=[2015, 2016],
+        help="Years assigned to train for year-split / a-year-split (default: 2015 2016).",
+    )
+    parser.add_argument(
+        "--val-years",
+        type=int,
+        nargs="+",
+        default=[2017],
+        help="Years assigned to validation for year-split / a-year-split (default: 2017).",
+    )
+    parser.add_argument(
+        "--test-years",
+        type=int,
+        nargs="+",
+        default=[2018],
+        help="Years assigned to test for year-split / a-year-split (default: 2018).",
     )
     parser.add_argument(
         "--driams-embedding-dir",
@@ -481,7 +575,7 @@ def main():
         args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     )
 
-    if args.split not in {"a-only", "b-only", "holdout-sites", "random-all"}:
+    if args.split not in SPLIT_CHOICES:
         raise ValueError(f"Unknown split strategy: {args.split}")
     if args.warmup_epochs < 0:
         raise ValueError("--warmup-epochs must be non-negative.")
@@ -614,6 +708,9 @@ def main():
         {
             "model_state_dict": best_state,
             "split": args.split,
+            "train_years": args.train_years,
+            "val_years": args.val_years,
+            "test_years": args.test_years,
             "best_val_loss": best_val_loss,
             "best_val_f1": best_val_f1,
             "best_epoch": best_epoch,

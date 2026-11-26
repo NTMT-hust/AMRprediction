@@ -20,7 +20,12 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from dataset import CustomDataset, graph_edge_states
 from SHINE.code.models import IsolateDrugSHINE
-from train import apply_site_unique_drug_split, binary_focal_loss_with_logits
+from train import (
+    SPLIT_CHOICES,
+    apply_site_unique_drug_split,
+    binary_focal_loss_with_logits,
+    resolve_embedding_split_dir,
+)
 
 
 CLASS_NAMES = ("Resistant (0)", "Susceptible (1)")
@@ -89,6 +94,10 @@ def run_inference(model, graph, loader, device, alpha, gamma, threshold=0.5):
         else float("nan")
     )
     specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+    # VME: true Resistant (0) predicted as Susceptible (1) -> FP / (TN + FP)
+    # ME:  true Susceptible (1) predicted as Resistant (0) -> FN / (TP + FN)
+    vme = fp / (tn + fp) if (tn + fp) > 0 else 0.0
+    me = fn / (tp + fn) if (tp + fn) > 0 else 0.0
 
     metrics = {
         "num_samples": int(len(y_true)),
@@ -100,6 +109,8 @@ def run_inference(model, graph, loader, device, alpha, gamma, threshold=0.5):
         "f1": float(f1_score(y_true, y_pred, zero_division=0)),
         "auroc": auroc,
         "auprc": auprc,
+        "vme": float(vme),
+        "me": float(me),
         "threshold": float(threshold),
     }
 
@@ -160,6 +171,8 @@ def compute_per_drug_metrics(pred_df: pd.DataFrame) -> list[dict]:
         y_prob = group["prob_susceptible"].to_numpy()
         cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
         tn, fp, fn, tp = (int(x) for x in cm.ravel())
+        vme = fp / (tn + fp) if (tn + fp) > 0 else 0.0
+        me = fn / (tp + fn) if (tp + fn) > 0 else 0.0
         has_both = len(np.unique(y_true)) > 1
         records.append({
             "drugname": str(drug),
@@ -171,6 +184,8 @@ def compute_per_drug_metrics(pred_df: pd.DataFrame) -> list[dict]:
             "recall": float(recall_score(y_true, y_pred, zero_division=0)),
             "f1": float(f1_score(y_true, y_pred, zero_division=0)),
             "auroc": float(roc_auc_score(y_true, y_prob)) if has_both else None,
+            "vme": float(vme),
+            "me": float(me),
             "tn": tn,
             "fp": fp,
             "fn": fn,
@@ -193,7 +208,7 @@ def save_confusion_matrix_plot(cm: np.ndarray, metrics: dict, split_name: str, o
         f"IsolateDrugSHINE Confusion Matrix ({split_name} split, N={metrics['num_samples']:,})\n"
         f"Acc={metrics['accuracy']:.4f} | F1={metrics['f1']:.4f} | "
         f"Precision={metrics['precision']:.4f} | Recall={metrics['recall']:.4f} | "
-        f"AUROC={metrics['auroc']:.4f}",
+        f"AUROC={metrics['auroc']:.4f} | VME={metrics['vme']:.4f} | ME={metrics['me']:.4f}",
         fontsize=12,
         fontweight="bold",
     )
@@ -429,9 +444,30 @@ def main():
     )
     parser.add_argument(
         "--split",
-        choices=("a-only", "b-only", "holdout-sites", "random-all"),
+        choices=SPLIT_CHOICES,
         default=None,
         help="Split strategy (defaults to value stored in checkpoint).",
+    )
+    parser.add_argument(
+        "--train-years",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Years assigned to train for year-split / a-year-split (defaults to checkpoint or 2015 2016).",
+    )
+    parser.add_argument(
+        "--val-years",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Years assigned to validation for year-split / a-year-split (defaults to checkpoint or 2017).",
+    )
+    parser.add_argument(
+        "--test-years",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Years assigned to test for year-split / a-year-split (defaults to checkpoint or 2018).",
     )
     parser.add_argument(
         "--eval-split",
@@ -520,10 +556,26 @@ def main():
     focal_gamma = checkpoint.get(
         "focal_gamma", saved_run_args.get("focal_gamma", 2.0)
     )
+    train_years = (
+        args.train_years
+        or checkpoint.get("train_years")
+        or saved_run_args.get("train_years")
+        or [2015, 2016]
+    )
+    val_years = (
+        args.val_years
+        or checkpoint.get("val_years")
+        or saved_run_args.get("val_years")
+        or [2017]
+    )
+    test_years = (
+        args.test_years
+        or checkpoint.get("test_years")
+        or saved_run_args.get("test_years")
+        or [2018]
+    )
 
-    split_dir = Path(driams_embedding_dir) / split
-    if not split_dir.exists():
-        raise FileNotFoundError(f"Split directory not found: {split_dir}")
+    split_dir = resolve_embedding_split_dir(driams_embedding_dir, split)
 
     print(f"[checkpoint] loaded {checkpoint_path} (best_epoch={checkpoint.get('best_epoch')})")
     print(
@@ -539,7 +591,12 @@ def main():
         drug_table=drug_table,
     )
 
-    split_indices = dataset.get_pair_split_indices()
+    split_indices = dataset.get_pair_split_indices(
+        split_mode=split,
+        train_years=train_years,
+        val_years=val_years,
+        test_years=test_years,
+    )
     if split == "holdout-sites" and drug_split == "site-unique":
         split_indices, summary = apply_site_unique_drug_split(dataset, split_indices)
         info = summary[args.eval_split]
