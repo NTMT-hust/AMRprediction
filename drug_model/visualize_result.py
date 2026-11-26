@@ -4,7 +4,7 @@ from pathlib import Path
 
 result_path = Path(
     __file__
-).resolve().parent / "drug_embeddings_improved" / "training_history.csv"
+).resolve().parent / "drug_embeddings_gine" / "training_history.csv"
 
 df = pd.read_csv(result_path)
 

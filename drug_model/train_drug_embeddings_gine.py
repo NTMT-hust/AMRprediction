@@ -273,7 +273,8 @@ def save_embeddings(model, dataset, device, output_dir, batch_size):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", default="drug_model/drug_smiles_mapping (1).csv")
+    parser.add_argument("--data_train_val", default="drug_model/drugcentral_name_smiles.csv")
+    parser.add_argument("--data_test", default="drug_model/drug_smiles_mapping (1).csv")
     parser.add_argument("--output_dir", default="drug_model/drug_embeddings_gine")
     parser.add_argument("--train-ratio", default=0.7)
     parser.add_argument("--val-ratio", default=0.2)
@@ -298,7 +299,8 @@ def main():
         torch.backends.cudnn.benchmark = True
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
-    dataset = DrugDataset(args.data)
+    dataset = DrugDataset(args.data_train_val)
+    drug = DrugDataset(args.data_test)
     if len(dataset) < 3:
         raise ValueError("At least three valid drug SMILES are needed for contrastive training.")
     train_indices, val_indices, test_indices = scaffold_split(dataset, args.seed, args.val_ratio, args.test_ratio)
@@ -340,7 +342,7 @@ def main():
     with open(os.path.join(args.output_dir, "split_info.txt"), "w", encoding="utf-8") as f:
         f.write("Train drugs:\n" + "\n".join(dataset.items[i][0] for i in train_indices))
         f.write("\n\nValidation drugs:\n" + "\n".join(dataset.items[i][0] for i in val_indices))
-    save_embeddings(model, dataset, device, args.output_dir, args.batch_size)
+    save_embeddings(model, drug, device, args.output_dir, args.batch_size)
     print(f"Training complete. Best validation loss: {best_val:.4f}. Outputs: {args.output_dir}")
 
 

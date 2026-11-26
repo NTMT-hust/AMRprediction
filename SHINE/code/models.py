@@ -1,6 +1,6 @@
 import torch
 from torch_geometric.nn import HeteroConv
-from torch_geometric.nn import SAGEConv, Linear
+from torch_geometric.nn import SAGEConv, Linear, MessagePassing
 import torch.nn.functional as F
 
 
@@ -116,26 +116,62 @@ class HeteroGraphSAGE(torch.nn.Module):
 
         return self.lin(x_dict['transaction'])
     
-class IsolateDrugSHINE(torch.nn.Module):
-    """Heterogeneous GraphSAGE encoder with an isolate-drug classifier."""
+class EdgeSAGEConv(MessagePassing):
+    """SAGEConv (mean aggr) whose messages also carry an edge feature:
+    out_i = W_r x_i + mean_j( W_l x_j + W_e e_ij )."""
 
-    def __init__(self, metadata, hidden_channels=128, num_classes=2):
+    def __init__(self, in_channels, out_channels, edge_dim):
+        super().__init__(aggr="mean")
+        if isinstance(in_channels, int):
+            in_channels = (in_channels, in_channels)
+        self.lin_e = Linear(edge_dim, out_channels, bias=False)
+        self.lin_l = Linear(in_channels[0], out_channels, bias=True)
+        self.lin_r = Linear(in_channels[1], out_channels, bias=False)
+
+    def forward(self, x, edge_index, edge_attr):
+        if isinstance(x, torch.Tensor):
+            x = (x, x)
+        out = self.propagate(edge_index, x=(self.lin_l(x[0]), x[1]), edge_attr=edge_attr)
+        return out + self.lin_r(x[1])
+
+    def message(self, x_j, edge_attr):
+        return x_j + self.lin_e(edge_attr)
+
+
+# Edge label states used as the edge feature of isolate<->drug edges.
+# Label convention in pairs.csv: 0 = resistant, 1 = susceptible.
+EDGE_RESISTANT, EDGE_SUSCEPTIBLE, EDGE_UNKNOWN = 0, 1, 2
+
+
+class IsolateDrugSHINE(torch.nn.Module):
+    """Heterogeneous GraphSAGE encoder with an isolate-drug classifier.
+
+    With use_edge_labels=True every edge carries an R/S/unknown state
+    (EDGE_RESISTANT / EDGE_SUSCEPTIBLE / EDGE_UNKNOWN) as an edge feature.
+    If no state is passed to encode(), every edge is treated as unknown,
+    i.e. the labels are hidden (what val/test evaluation uses).
+    """
+
+    def __init__(self, metadata, hidden_channels=128, num_classes=2,
+                 use_edge_labels=False, edge_dim=16):
         super().__init__()
 
         edge_types = metadata[1]
+        self.use_edge_labels = use_edge_labels
+
+        if use_edge_labels:
+            self.edge_state_emb = torch.nn.Embedding(3, edge_dim)
+            make_conv = lambda in_ch: EdgeSAGEConv(in_ch, hidden_channels, edge_dim)
+        else:
+            make_conv = lambda in_ch: SAGEConv(in_ch, hidden_channels)
 
         self.conv1 = HeteroConv(
-            {
-                edge_type: SAGEConv((-1, -1), hidden_channels)
-                for edge_type in edge_types
-            },
+            {edge_type: make_conv((-1, -1)) for edge_type in edge_types},
             aggr="sum",
         )
-        self.conv2 = HeteroConv(    
+        self.conv2 = HeteroConv(
             {
-                edge_type: SAGEConv(
-                    (hidden_channels, hidden_channels), hidden_channels
-                )
+                edge_type: make_conv((hidden_channels, hidden_channels))
                 for edge_type in edge_types
             },
             aggr="sum",
@@ -147,11 +183,29 @@ class IsolateDrugSHINE(torch.nn.Module):
             torch.nn.Linear(hidden_channels, num_classes),
         )
 
-    def encode(self, x_dict, edge_index_dict):
-        h = self.conv1(x_dict, edge_index_dict)
-        h = {node_type: x.relu() for node_type, x in h.items()}
+    def encode(self, x_dict, edge_index_dict, edge_state_dict=None):
+        """edge_state_dict: {edge_type: LongTensor[num_edges]} of R/S/unknown
+        states. Missing edge types (or None) default to EDGE_UNKNOWN."""
+        if not self.use_edge_labels:
+            h = self.conv1(x_dict, edge_index_dict)
+            h = {node_type: x.relu() for node_type, x in h.items()}
+            h = self.conv2(h, edge_index_dict)
+            return {node_type: x.relu() for node_type, x in h.items()}
 
-        h = self.conv2(h, edge_index_dict)
+        edge_state_dict = edge_state_dict or {}
+        edge_attr_dict = {}
+        for edge_type, edge_index in edge_index_dict.items():
+            state = edge_state_dict.get(edge_type)
+            if state is None:
+                state = torch.full(
+                    (edge_index.size(1),), EDGE_UNKNOWN,
+                    dtype=torch.long, device=edge_index.device,
+                )
+            edge_attr_dict[edge_type] = self.edge_state_emb(state)
+
+        h = self.conv1(x_dict, edge_index_dict, edge_attr_dict=edge_attr_dict)
+        h = {node_type: x.relu() for node_type, x in h.items()}
+        h = self.conv2(h, edge_index_dict, edge_attr_dict=edge_attr_dict)
         return {node_type: x.relu() for node_type, x in h.items()}
 
     def decode(self, h_dict, pair_index):

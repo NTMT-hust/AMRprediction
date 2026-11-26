@@ -18,7 +18,7 @@ from sklearn.metrics import (
 )
 from torch.utils.data import DataLoader, TensorDataset
 
-from dataset import CustomDataset
+from dataset import CustomDataset, graph_edge_states
 from SHINE.code.models import IsolateDrugSHINE
 from train import apply_site_unique_drug_split, binary_focal_loss_with_logits
 
@@ -49,7 +49,8 @@ def load_checkpoint_and_config(checkpoint_path: Path, device: torch.device):
 @torch.no_grad()
 def run_inference(model, graph, loader, device, alpha, gamma, threshold=0.5):
     model.eval()
-    h = model.encode(graph.x_dict, graph.edge_index_dict)
+    # Evaluated edges are UNKNOWN; only context (train) edges show R/S.
+    h = model.encode(graph.x_dict, graph.edge_index_dict, graph_edge_states(graph))
 
     total_loss = 0.0
     all_labels, all_logits, all_probs, all_preds = [], [], [], []
@@ -551,7 +552,28 @@ def main():
         )
 
     eval_indices = split_indices[args.eval_split]
-    graph, local_pairs, labels = dataset.build_split_graph(eval_indices)
+    # Old checkpoints (no "eval_graph") used standalone split graphs.
+    eval_graph = checkpoint.get("eval_graph", "separate")
+    context = (
+        split_indices["train"]
+        if eval_graph == "transductive" and args.eval_split != "train"
+        else None
+    )
+    if args.eval_split == "train":
+        target_edges = (
+            "visible"
+            if checkpoint.get("use_edge_labels") and (
+                checkpoint.get("label_mask_mode") == "none"
+                or checkpoint.get("eval_hidden_edges") == "remove"
+            )
+            else "unknown"
+        )
+    else:
+        # Old checkpoints kept val/test edges with state UNKNOWN.
+        target_edges = checkpoint.get("eval_hidden_edges", "unknown")
+    graph, local_pairs, labels = dataset.build_split_graph(
+        eval_indices, context_indices=context, target_edges=target_edges,
+    )
     graph = graph.to(device)
     loader = DataLoader(
         TensorDataset(local_pairs, labels),
@@ -561,13 +583,17 @@ def main():
     print(
         f"[graph:{args.eval_split}] isolates={graph['isolate'].num_nodes:,} "
         f"drugs={graph['drug'].num_nodes:,} "
-        f"edges={graph['isolate', 'tested', 'drug'].edge_index.size(1):,}"
+        f"edges={graph['isolate', 'tested', 'drug'].edge_index.size(1):,} "
+        f"(target={graph.num_target_edges:,} [{graph.target_edges}], "
+        f"context/visible={graph.num_context_edges:,}, eval_graph={eval_graph})"
     )
 
     model = IsolateDrugSHINE(
         graph.metadata(),
         hidden_channels=hidden_channels,
         num_classes=1,
+        # Edge R/S labels are never passed here, so they stay hidden (UNKNOWN).
+        use_edge_labels=checkpoint.get("use_edge_labels", False),
     ).to(device)
 
     # Materialize lazy SAGEConv parameters before loading state_dict.

@@ -6,6 +6,14 @@ import torch
 from torch.utils.data import Dataset
 from torch_geometric.data import HeteroData
 from driams_model.embedding_dataloader import DRIAMSEmbeddingDataset, DrugEmbeddingDataset
+from SHINE.code.models import EDGE_UNKNOWN
+
+EDGE_TYPES = (("isolate", "tested", "drug"), ("drug", "rev_tested", "isolate"))
+
+
+def graph_edge_states(graph):
+    """{edge_type: edge_state} stored on a graph by build_split_graph."""
+    return {et: graph[et].edge_state for et in EDGE_TYPES}
 
 
 class CustomDataset(Dataset):
@@ -235,12 +243,26 @@ class CustomDataset(Dataset):
         # Pair shape is [2]: [isolate_id, drugname].
         return self.pair_index[idx], self.labels[idx]
 
-    def build_split_graph(self, indices):
-        """Build a standalone graph for one split (train, val or test).
+    def build_split_graph(self, indices, context_indices=None,
+                          target_edges="unknown"):
+        """Build the graph used to predict the pairs in `indices`.
 
-        The graph holds only the isolates that occur in `indices` and an edge
-        for every pair in `indices`. It shares no nodes or edges with the graphs
-        of the other splits. Drug nodes keep their global indices.
+        Target pairs (`indices`) become edges whose R/S state is hidden
+        (EDGE_UNKNOWN). If `context_indices` is given (e.g. the train pairs
+        when predicting val/test), those pairs and their isolates are added
+        too, with their R/S label visible as the edge state. Without context
+        the graph is standalone: only the target isolates and edges.
+        Drug nodes keep their global indices.
+
+        `target_edges` controls the edges of the target pairs themselves:
+          "unknown": present in the graph with state EDGE_UNKNOWN (default).
+          "visible": present with their R/S label as the state.
+          "remove":  not in the graph at all; target isolates are still nodes
+                     (connected only through other context edges, if any).
+
+        Unless removed, edges [0, len(indices)) are the target pairs in the
+        same order as `local_pairs`; context edges follow. The per-edge state
+        is stored as `graph[edge_type].edge_state` (see graph_edge_states).
 
         Returns (graph, local_pairs, labels). `local_pairs` has columns
         [local_isolate_idx, drug_idx] and indexes into this graph.
@@ -248,16 +270,60 @@ class CustomDataset(Dataset):
         indices = torch.as_tensor(np.asarray(indices), dtype=torch.long)
         pairs = self.pair_index[indices]
         labels = self.labels[indices]
+        num_targets = len(indices)
 
+        if context_indices is not None and len(context_indices) > 0:
+            context_indices = torch.as_tensor(
+                np.asarray(context_indices), dtype=torch.long
+            )
+            context_pairs = self.pair_index[context_indices]
+            context_labels = self.labels[context_indices]
+            # A visible context edge with the same (isolate, drug) as a target
+            # would leak the target's label, so drop such duplicates.
+            num_drugs = self.data["drug"].num_nodes
+            pair_key = lambda p: p[:, 0] * num_drugs + p[:, 1]
+            leaking = torch.isin(pair_key(context_pairs), pair_key(pairs))
+            if leaking.any():
+                print(
+                    f"[build_split_graph] Dropping {int(leaking.sum()):,} context "
+                    "edges that duplicate a target (isolate, drug) pair."
+                )
+                context_pairs = context_pairs[~leaking]
+                context_labels = context_labels[~leaking]
+        else:
+            context_pairs = pairs.new_empty((0, 2))
+            context_labels = labels.new_empty((0,))
+
+        all_pairs = torch.cat((pairs, context_pairs))
         unique_isolates, local_isolate_idx = torch.unique(
-            pairs[:, 0], return_inverse=True
+            all_pairs[:, 0], return_inverse=True
         )
-        local_pairs = torch.stack((local_isolate_idx, pairs[:, 1]), dim=1)
+        local_all = torch.stack((local_isolate_idx, all_pairs[:, 1]), dim=1)
+        local_pairs = local_all[:num_targets]
+
+        if target_edges == "unknown":
+            target_state = torch.full((num_targets,), EDGE_UNKNOWN, dtype=torch.long)
+        elif target_edges == "visible":
+            target_state = labels.to(torch.long)
+        elif target_edges == "remove":
+            local_all = local_all[num_targets:]
+            target_state = labels.new_empty((0,), dtype=torch.long)
+        else:
+            raise ValueError(f"Unknown target_edges mode: {target_edges}")
+        edge_state = torch.cat((
+            target_state,
+            context_labels.to(torch.long),  # 0 = R, 1 = S
+        ))
 
         graph = HeteroData()
         graph["isolate"].x = self.data["isolate"].x[unique_isolates]
         graph["drug"].x = self.data["drug"].x
-        edges = local_pairs.T.contiguous()
+        edges = local_all.T.contiguous()
         graph["isolate", "tested", "drug"].edge_index = edges
         graph["drug", "rev_tested", "isolate"].edge_index = edges.flip(0)
+        for edge_type in EDGE_TYPES:
+            graph[edge_type].edge_state = edge_state
+        graph.num_target_edges = len(target_state)
+        graph.target_edges = target_edges
+        graph.num_context_edges = len(context_pairs)
         return graph, local_pairs, labels
