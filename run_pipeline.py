@@ -23,6 +23,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -86,12 +88,43 @@ def plot_driams_history(csv_path: Path, png_path: Path):
     plt.close(fig)
 
 
+def resolve_spectra_path(spectra_arg: str) -> Path:
+    candidates = [
+        Path(spectra_arg),
+        PROJECT_ROOT / spectra_arg,
+        PROJECT_ROOT / "driams_model" / "runs" / "site_spectra_6000.npz",
+        PROJECT_ROOT / "runs" / "site_spectra_6000.npz",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return (PROJECT_ROOT / spectra_arg).resolve()
+
+
 def run_step(title: str, cmd: list[str]):
     banner = f"\n{'=' * 78}\n[PIPELINE] {title}\n[COMMAND]  {' '.join(cmd)}\n{'=' * 78}"
     print(banner, flush=True)
-    proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
-    if proc.returncode != 0:
-        raise RuntimeError(f"Step '{title}' failed with exit code {proc.returncode}")
+    env = os.environ.copy()
+    env["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    returncode = proc.wait()
+    if returncode != 0:
+        raise RuntimeError(f"Step '{title}' failed with exit code {returncode}")
 
 
 def spawn_in_background(run_dir: Path) -> int:
@@ -107,9 +140,14 @@ def spawn_in_background(run_dir: Path) -> int:
 
     cmd = [sys.executable, "-u", str(Path(__file__).resolve()), *child_args]
 
+    env = os.environ.copy()
+    env["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    env["PYTHONUNBUFFERED"] = "1"
+
     log_file = open(log_path, "w", encoding="utf-8")
     popen_kwargs = {
         "cwd": str(PROJECT_ROOT),
+        "env": env,
         "stdout": log_file,
         "stderr": subprocess.STDOUT,
         "stdin": subprocess.DEVNULL,
@@ -117,7 +155,7 @@ def spawn_in_background(run_dir: Path) -> int:
     if os.name == "nt":
         creationflags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         )
         popen_kwargs["creationflags"] = creationflags
     else:
@@ -175,7 +213,7 @@ def parse_args():
         help="Drug-level split for holdout-sites (default: site-unique).",
     )
     parser.add_argument("--pairs", default="data/all_pairs.csv")
-    parser.add_argument("--spectra", default="runs/site_spectra_6000.npz")
+    parser.add_argument("--spectra", default="driams_model/runs/site_spectra_6000.npz")
     parser.add_argument("--driams-embedding-dir", default="driams_model/runs/driams_pretrain")
     parser.add_argument("--drug-embeddings", default="drug_model/drug_embeddings_gine/drug_embeddings_all.npy")
     parser.add_argument("--drug-table", default="drug_model/drug_embeddings_gine/drug_embeddings_all.csv")
@@ -267,9 +305,10 @@ def main():
     # Stage 1A: Optional DRIAMS Spectrum Pretraining
     # -----------------------------------------------------------------------
     if args.run_driams_pretrain:
+        spectra_path = resolve_spectra_path(args.spectra)
         driams_cmd = [
             sys.executable, "-u", "driams_model/pretrain_driams.py",
-            "--spectra", args.spectra,
+            "--spectra", str(spectra_path),
             "--split", args.split,
             "--output-dir", args.driams_embedding_dir,
             "--epochs", str(args.driams_epochs),
