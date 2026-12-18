@@ -1,0 +1,29 @@
+{
+  "train": {
+    "spectra": 4566,
+    "sites": [
+      "DRIAMS-B"
+    ],
+    "years": [
+      "2018"
+    ]
+  },
+  "val": {
+    "spectra": 570,
+    "sites": [
+      "DRIAMS-B"
+    ],
+    "years": [
+      "2018"
+    ]
+  },
+  "test": {
+    "spectra": 572,
+    "sites": [
+      "DRIAMS-B"
+    ],
+    "years": [
+      "2018"
+    ]
+  }
+}

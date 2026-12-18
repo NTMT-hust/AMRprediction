@@ -1,0 +1,73 @@
+<section id="snr-comparison-raw" data-viz-composition>
+  <div data-viz-container></div>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "raw-snr-distribution",
+      "title": "Raw spectrum peak SNR",
+      "description": "SNR from raw binned spectra: 99.9th-percentile intensity above the median baseline, divided by robust noise estimated from adjacent-bin differences. This is a relative quality measure, not instrument-calibrated SNR.",
+      "summary": "128,807 valid spectra; median 46.92 dB; 10th–90th percentile 41.23–52.36 dB.",
+      "height": 300,
+      "spec": {
+        "type": "histogram",
+        "input": "binned",
+        "x": {"lower": "lower", "upper": "upper", "label": "interval"},
+        "y": "spectra",
+        "statistic": "count",
+        "binLayout": "proportional",
+        "xLabel": "Peak SNR (dB)",
+        "yLabel": "Spectra"
+      },
+      "columns": ["lower", "upper", "interval", "spectra"],
+      "rows": [
+        [27,28,"27 to <28",3],[28,29,"28 to <29",5],[29,30,"29 to <30",5],[30,31,"30 to <31",8],[31,32,"31 to <32",15],
+        [32,33,"32 to <33",26],[33,34,"33 to <34",34],[34,35,"34 to <35",52],[35,36,"35 to <36",91],[36,37,"36 to <37",237],
+        [37,38,"37 to <38",694],[38,39,"38 to <39",1593],[39,40,"39 to <40",3270],[40,41,"40 to <41",5343],[41,42,"41 to <42",7449],
+        [42,43,"42 to <43",9189],[43,44,"43 to <44",10122],[44,45,"44 to <45",9581],[45,46,"45 to <46",8551],[46,47,"46 to <47",8923],
+        [47,48,"47 to <48",9759],[48,49,"48 to <49",10422],[49,50,"49 to <50",10478],[50,51,"50 to <51",9700],[51,52,"51 to <52",8027],
+        [52,53,"52 to <53",5550],[53,54,"53 to <54",3196],[54,55,"54 to <55",1909],[55,56,"55 to <56",1384],[56,57,"56 to <57",987],
+        [57,58,"57 to <58",729],[58,59,"58 to <59",503],[59,60,"59 to <60",369],[60,61,"60 to <61",226],[61,62,"61 to <62",152],
+        [62,63,"62 to <63",95],[63,64,"63 to <64",60],[64,65,"64 to <65",22],[65,66,"65 to <66",17],[66,67,"66 to <67",11],
+        [67,68,"67 to <68",9],[68,69,"68 to <69",4],[69,70,"69 to <70",2],[70,71,"70 to <71",3],[71,72,"71 to <72",1],
+        [72,73,"72 to <73",0],[73,74,"73 to <74",0],[74,75,"74 to <75",0],[75,76,"75 to <76",0],[76,77,"76 to 77",1]
+      ]
+    }
+  </script>
+</section>
+<section id="snr-comparison-embedding" data-viz-composition>
+  <div data-viz-container></div>
+  <script type="application/json" data-viz-chart>
+    {
+      "id": "embedding-snr-distribution",
+      "title": "Embedding robustness SNR",
+      "description": "Latent-space robustness SNR: clean embedding RMS relative to embedding change under repeated training-style spectrum perturbations. This is not instrument SNR and is not directly comparable in magnitude to raw spectrum SNR.",
+      "summary": "128,816 spectra; median 12.74 dB; 10th–90th percentile 9.76–14.90 dB.",
+      "height": 300,
+      "spec": {
+        "type": "histogram",
+        "input": "binned",
+        "x": {"lower": "lower", "upper": "upper", "label": "interval"},
+        "y": "spectra",
+        "statistic": "count",
+        "binLayout": "proportional",
+        "xLabel": "Embedding robustness SNR (dB)",
+        "yLabel": "Spectra"
+      },
+      "columns": ["lower", "upper", "interval", "spectra"],
+      "rows": [
+        [-2,-1,"-2 to <-1",1],[-1,0,"-1 to <0",2],[0,1,"0 to <1",1],[1,2,"1 to <2",5],[2,3,"2 to <3",14],
+        [3,4,"3 to <4",49],[4,5,"4 to <5",202],[5,6,"5 to <6",509],[6,7,"6 to <7",1065],[7,8,"7 to <8",2191],
+        [8,9,"8 to <9",4004],[9,10,"9 to <10",6836],[10,11,"10 to <11",11604],[11,12,"11 to <12",18793],
+        [12,13,"12 to <13",26421],[13,14,"13 to <14",27072],[14,15,"14 to <15",18573],[15,16,"15 to <16",8305],
+        [16,17,"16 to <17",2550],[17,18,"17 to <18",512],[18,19,"18 to <19",92],[19,20,"19 to 20",15]
+      ]
+    }
+  </script>
+</section>
+<script type="module">
+  import { mountChart } from "https://persistent.oaistatic.com/plugins/visualize/charts/1.10.3/element.js";
+  for (const id of ["snr-comparison-raw", "snr-comparison-embedding"]) {
+    const root = document.getElementById(id);
+    const config = JSON.parse(root.querySelector("[data-viz-chart]").textContent);
+    mountChart(root.querySelector("[data-viz-container]"), config);
+  }
+</script>
